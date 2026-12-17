@@ -68,16 +68,16 @@ nav button.on{color:var(--ac);font-weight:700;box-shadow:inset 0 3px var(--ac)}
   </section>
 
   <section class="tab" id="t-cartoes">
-    <div class="card">
-      <label>Cartão</label><input id="cn" placeholder="Ex.: Nubank">
+    <button style="width:100%;margin-bottom:12px" id="btnForm" onclick="toggleForm()">+ Nova compra no cartão</button>
+    <div class="card" id="formCart" style="display:none">
+      <label>Cartão</label><input id="cn" list="cl" placeholder="Ex.: Nubank"><datalist id="cl"></datalist>
       <label>Compra</label><input id="cp" placeholder="Ex.: geladeira">
       <div class="row"><div><label>Valor total (R$)</label><input id="ct" inputmode="decimal" placeholder="0,00"></div><div><label>Parcelas</label><input id="cq" type="number" min="1" value="1"></div></div>
       <label>Mês da 1ª parcela</label><input id="cm" type="month">
       <p id="cpar" style="color:var(--mut);margin:8px 0 0">Valor da parcela: —</p>
       <button style="width:100%;margin-top:10px" onclick="addCart()">Salvar compra</button>
     </div>
-    <div class="card" id="cartTot"></div>
-    <div class="card" id="listaCart"></div>
+    <div id="listaCart"></div>
   </section>
 
   <section class="tab" id="t-fixas">
@@ -123,6 +123,7 @@ const arr = o => Object.entries(o||{}).map(([id,v])=>({id,...v}));
 const idx = ym => { const [y,m]=ym.split('-').map(Number); return y*12+m-1; };
 const hoje = new Date(Date.now()-new Date().getTimezoneOffset()*60000).toISOString().slice(0,10);
 let mes = hoje.slice(0,7), tipo = 'saida', user = null, D = {l:{},c:{},f:{}}, ligado = false;
+let abertos = {}, NOMES = [];
 
 function parcelaN(c, ym){ const n = idx(ym)-idx(c.primeira)+1; return (n>=1 && n<=c.parcelas) ? n : 0; }
 
@@ -165,13 +166,19 @@ function addCart(){
   const total = num($('ct').value), parcelas = Math.max(1, parseInt($('cq').value)||1);
   if (!$('cn').value.trim() || !total || !$('cm').value) return alert('Preencha cartão, valor total e mês da 1ª parcela.');
   root.child('cartoes').push({cartao:$('cn').value.trim(), compra:$('cp').value.trim(), total, parcelas, primeira:$('cm').value, quem:quem()});
-  $('cp').value = ''; $('ct').value = ''; $('cq').value = 1; calcPar();
+  $('cp').value = ''; $('ct').value = ''; $('cq').value = 1; calcPar(); toggleForm(false);
 }
 function addFixa(){
   const v = num($('fv').value); if (!$('fn').value.trim() || !v) return alert('Informe conta e valor.');
   root.child('fixas').push({nome:$('fn').value.trim(), valor:v, dia:parseInt($('fd').value)||1});
   $('fn').value = ''; $('fv').value = '';
 }
+function toggleForm(v){
+  const f = $('formCart'), abrir = v===undefined ? f.style.display==='none' : v;
+  f.style.display = abrir ? 'block' : 'none';
+  $('btnForm').textContent = abrir ? 'Fechar' : '+ Nova compra no cartão';
+}
+function abrir(i){ const n = NOMES[i]; abertos[n] = !abertos[n]; render(); }
 function apagar(no, id){ if (confirm('Apagar este item?')) root.child(no).child(id).remove(); }
 function pagar(id, ja){ root.child('fixas').child(id).child('pagos').child(mes).set(ja ? null : true); }
 
@@ -203,11 +210,28 @@ function render(){
 
   $('listaLanc').innerHTML = L.length ? L.map(x => `<div class="it"><div>${esc(x.descricao||x.categoria)}<small>${x.data.split('-').reverse().join('/')} · ${esc(x.categoria)} · ${esc(x.quem)}</small></div><div><b class="${x.tipo==='entrada'?'pos':''}">${x.tipo==='entrada'?'+':'−'} ${brl(x.valor)}</b><button class="x" onclick="apagar('lancamentos','${x.id}')">✕</button></div></div>`).join('') : '<p class="vazio">Nenhum lançamento neste mês.</p>';
 
-  const porCartao = {}; C.forEach(c => porCartao[c.cartao] = (porCartao[c.cartao]||0)+c.vp);
-  $('cartTot').innerHTML = '<b>Fatura do mês por cartão</b>' + (Object.keys(porCartao).length ? Object.entries(porCartao).map(([k,v]) => `<div class="kv"><span>${esc(k)}</span><b>${brl(v)}</b></div>`).join('') : '<p class="vazio">Nenhuma parcela neste mês.</p>');
-  const todas = arr(D.c).sort((a,b)=>b.primeira.localeCompare(a.primeira));
-  $('listaCart').innerHTML = '<b>Todas as compras</b>' + (todas.length ? todas.map(c => { const n = parcelaN(c,mes); return `<div class="it"><div>${esc(c.compra||'Compra')} · ${esc(c.cartao)}<small>${c.parcelas}x de ${brl(c.total/c.parcelas)} · total ${brl(c.total)} · começa em ${c.primeira.split('-').reverse().join('/')}${n?` · <b>parcela ${n}/${c.parcelas} neste mês</b>`:''}</small></div><button class="x" onclick="apagar('cartoes','${c.id}')">✕</button></div>`; }).join('') : '<p class="vazio">Nenhuma compra no cartão.</p>');
-
+  const grupos = {};
+  arr(D.c).forEach(c => { (grupos[c.cartao] = grupos[c.cartao] || []).push(c); });
+  const nomes = Object.keys(grupos).sort((a,b) => a.localeCompare(b));
+  NOMES = nomes;
+  $('cl').innerHTML = nomes.map(n => `<option value="${esc(n)}">`).join('');
+  $('listaCart').innerHTML = nomes.length ? nomes.map((nome, i) => {
+    const compras = grupos[nome].sort((a,b) => b.primeira.localeCompare(a.primeira));
+    let fatura = 0, ativas = 0, restoTotal = 0;
+    const linhas = compras.map(c => {
+      const vp = c.total / c.parcelas, n = idx(mes) - idx(c.primeira) + 1;
+      const pagas = n < 1 ? 0 : Math.min(n, c.parcelas);
+      const rest = Math.max(0, Math.round((c.total - vp * pagas) * 100) / 100);
+      if (n >= 1 && n <= c.parcelas) { fatura += vp; ativas++; }
+      restoTotal += rest;
+      const quit = pagas >= c.parcelas;
+      const info = n < 1 ? 'começa em ' + c.primeira.split('-').reverse().join('/') + ' · ' + c.parcelas + 'x de ' + brl(vp)
+        : '<b>parcela ' + pagas + '/' + c.parcelas + '</b> · ' + brl(vp) + ' cada · total ' + brl(c.total);
+      return `<div class="it"><div>${esc(c.compra || 'Compra')}<small>${info}</small></div><div style="text-align:right"><b>${quit ? 'quitada ✓' : brl(rest)}</b><button class="x" onclick="apagar('cartoes','${c.id}')">✕</button><small>${quit ? '' : 'restam ' + (c.parcelas - pagas) + 'x'}</small></div></div>`;
+    }).join('');
+    const aberto = !!abertos[nome];
+    return `<div class="card"><div class="it" style="border:0;padding:0;cursor:pointer" onclick="abrir(${i})"><div><b>${esc(nome)}</b><small>${ativas} compra(s) com parcela neste mês</small></div><div style="text-align:right"><b>${brl(fatura)}</b><small>fatura do mês ${aberto ? '▴' : '▾'}</small></div></div>${aberto ? '<div style="margin-top:10px">' + linhas + '<div class="kv" style="margin-top:6px"><span>Ainda falta pagar no cartão</span><b>' + brl(restoTotal) + '</b></div></div>' : ''}</div>`;
+  }).join('') : '<p class="vazio">Nenhuma compra no cartão.</p>';
   $('listaFixas').innerHTML = F.length ? F.map(f => { const p = !!(f.pagos && f.pagos[mes]); return `<div class="it"><div><label style="display:flex;gap:10px;align-items:center;margin:0;color:var(--ink);font-size:16px"><input type="checkbox" style="width:22px;height:22px" ${p?'checked':''} onchange="pagar('${f.id}',${p})">${esc(f.nome)}</label><small>vence dia ${f.dia} · ${p?'pago':'em aberto'}</small></div><div><b>${brl(f.valor)}</b><button class="x" onclick="apagar('fixas','${f.id}')">✕</button></div></div>`; }).join('') : '<p class="vazio">Nenhuma conta fixa cadastrada.</p>';
 }
 </script>
