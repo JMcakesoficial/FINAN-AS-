@@ -73,7 +73,9 @@ nav button.on{color:var(--ac);font-weight:700;box-shadow:inset 0 3px var(--ac)}
       <label>Cartão</label><input id="cn" list="cl" placeholder="Ex.: Nubank"><datalist id="cl"></datalist>
       <label>Compra</label><input id="cp" placeholder="Ex.: geladeira">
       <div class="row"><div><label>Valor total (R$)</label><input id="ct" inputmode="decimal" placeholder="0,00"></div><div><label>Parcelas</label><input id="cq" type="number" min="1" value="1"></div></div>
-      <label>Mês da 1ª parcela</label><input id="cm" type="month">
+      <label>Data da compra</label><input id="cd" type="date">
+      <div class="row"><div><label>Vencimento da fatura (dia)</label><input id="cv" type="number" min="1" max="31" placeholder="Ex.: 12"></div><div><label>Melhor dia de compra</label><input id="cb" type="number" min="1" max="31" placeholder="Ex.: 5"></div></div>
+      <label>Mês da 1ª parcela (calculado, pode ajustar)</label><input id="cm" type="month">
       <p id="cpar" style="color:var(--mut);margin:8px 0 0">Valor da parcela: —</p>
       <button style="width:100%;margin-top:10px" onclick="addCart()">Salvar compra</button>
     </div>
@@ -123,7 +125,7 @@ const arr = o => Object.entries(o||{}).map(([id,v])=>({id,...v}));
 const idx = ym => { const [y,m]=ym.split('-').map(Number); return y*12+m-1; };
 const hoje = new Date(Date.now()-new Date().getTimezoneOffset()*60000).toISOString().slice(0,10);
 let mes = hoje.slice(0,7), tipo = 'saida', user = null, D = {l:{},c:{},f:{}}, ligado = false;
-let abertos = {}, NOMES = [];
+let abertos = {}, NOMES = [], editando = null;
 
 function parcelaN(c, ym){ const n = idx(ym)-idx(c.primeira)+1; return (n>=1 && n<=c.parcelas) ? n : 0; }
 
@@ -153,7 +155,8 @@ function mudaMes(d){ const i = idx(mes)+d; mes = Math.floor(i/12)+'-'+String(i%1
 function setTipo(t){ tipo = t; $('bs').classList.toggle('on', t==='saida'); $('be').classList.toggle('on', t==='entrada'); }
 
 $('lc').innerHTML = CATS.map(c => `<option>${c}</option>`).join('');
-$('ld').value = hoje; $('cm').value = mes;
+$('ld').value = hoje; $('cd').value = hoje; $('cm').value = mes;
+$('cn').oninput = preencheCartao; $('cd').oninput = calcPrim; $('cv').oninput = calcPrim; $('cb').oninput = calcPrim;
 function calcPar(){ const t = num($('ct').value), q = parseInt($('cq').value)||1; $('cpar').textContent = 'Valor da parcela: ' + (t ? brl(t/q) : '—'); }
 $('ct').oninput = calcPar; $('cq').oninput = calcPar;
 
@@ -164,14 +167,62 @@ function addLanc(){
 }
 function addCart(){
   const total = num($('ct').value), parcelas = Math.max(1, parseInt($('cq').value)||1);
-  if (!$('cn').value.trim() || !total || !$('cm').value) return alert('Preencha cartão, valor total e mês da 1ª parcela.');
-  root.child('cartoes').push({cartao:$('cn').value.trim(), compra:$('cp').value.trim(), total, parcelas, primeira:$('cm').value, quem:quem()});
-  $('cp').value = ''; $('ct').value = ''; $('cq').value = 1; calcPar(); toggleForm(false);
+  const venc = parseInt($('cv').value), melhor = parseInt($('cb').value);
+  if (!$('cn').value.trim() || !total || !$('cd').value || !venc || !melhor || !$('cm').value) return alert('Preencha cartão, valor total, data da compra, vencimento da fatura e melhor dia de compra.');
+  root.child('cartoes').push({cartao:$('cn').value.trim(), compra:$('cp').value.trim(), total, parcelas, primeira:$('cm').value, vencimento:venc, melhor, dataCompra:$('cd').value, quem:quem()});
+  $('cp').value = ''; $('ct').value = ''; $('cq').value = 1; $('cd').value = hoje; calcPar(); toggleForm(false);
 }
 function addFixa(){
   const v = num($('fv').value); if (!$('fn').value.trim() || !v) return alert('Informe conta e valor.');
   root.child('fixas').push({nome:$('fn').value.trim(), valor:v, dia:parseInt($('fd').value)||1});
   $('fn').value = ''; $('fv').value = '';
+}
+function primeiraParcela(data, melhor, venc){
+  const [y,m,d] = data.split('-').map(Number);
+  let c = m, fecha = 31;
+  if (melhor > 1) { fecha = melhor - 1; if (d >= melhor) c = m + 1; }
+  const due = venc > fecha ? c : c + 1, i = y*12 + due - 1;
+  return Math.floor(i/12) + '-' + String(i%12 + 1).padStart(2,'0');
+}
+function calcPrim(){ if ($('cd').value && $('cv').value && $('cb').value) $('cm').value = primeiraParcela($('cd').value, +$('cb').value, +$('cv').value); }
+function preencheCartao(){
+  const n = $('cn').value.trim().toLowerCase();
+  const ref = arr(D.c).filter(c => (c.cartao||'').toLowerCase()===n && c.vencimento && c.melhor).sort((a,b)=>b.primeira.localeCompare(a.primeira))[0];
+  if (ref) { $('cv').value = ref.vencimento; $('cb').value = ref.melhor; calcPrim(); }
+}
+function extrasArr(c){ return arr(c.extras); }
+function faturaCompra(c, ym){
+  return (parcelaN(c, ym) ? c.total/c.parcelas : 0) + extrasArr(c).filter(x => x.mes===ym).reduce((s,x)=>s+x.valor,0);
+}
+function editar(id){ editando = editando===id ? null : id; render(); }
+function salvarEdicao(id){
+  const total = num($('e_ct').value), parcelas = Math.max(1, parseInt($('e_cq').value)||1);
+  if (!$('e_cn').value.trim() || !total || !$('e_cm').value) return alert('Preencha cartão, valor total e 1ª parcela.');
+  root.child('cartoes').child(id).update({compra:$('e_cp').value.trim(), cartao:$('e_cn').value.trim(), total, parcelas, primeira:$('e_cm').value, vencimento:parseInt($('e_cv').value)||null, melhor:parseInt($('e_cb').value)||null});
+  editando = null;
+}
+function addExtra(id){
+  const v = num($('x_v').value);
+  if (!v || !$('x_m').value) return alert('Informe o valor e o mês da fatura.');
+  root.child('cartoes').child(id).child('extras').push({desc:$('x_d').value.trim(), valor:v, mes:$('x_m').value});
+}
+function delExtra(id, xid){ if (confirm('Apagar este acréscimo?')) root.child('cartoes').child(id).child('extras').child(xid).remove(); }
+function painelEdicao(c, ex){
+  const v = x => esc(x==null ? '' : x), dm = m => m.split('-').reverse().join('/');
+  return `<div style="width:100%;background:#eef4f0;border-radius:10px;padding:10px;margin-top:8px">
+    <label>Compra</label><input id="e_cp" value="${v(c.compra)}">
+    <div class="row"><div><label>Cartão</label><input id="e_cn" value="${v(c.cartao)}"></div><div><label>Parcelas</label><input id="e_cq" type="number" min="1" value="${c.parcelas}"></div></div>
+    <div class="row"><div><label>Valor total (R$)</label><input id="e_ct" inputmode="decimal" value="${String(c.total).replace('.',',')}"></div><div><label>1ª parcela</label><input id="e_cm" type="month" value="${c.primeira}"></div></div>
+    <div class="row"><div><label>Vencimento (dia)</label><input id="e_cv" type="number" value="${v(c.vencimento)}"></div><div><label>Melhor dia de compra</label><input id="e_cb" type="number" value="${v(c.melhor)}"></div></div>
+    <p style="color:var(--mut);font-size:13px;margin:6px 0 0">Para juros ou taxas que entram no parcelamento, aumente o valor total. Para multa ou juros de um mês só, use o acréscimo abaixo.</p>
+    <button style="width:100%;margin-top:8px" onclick="salvarEdicao('${c.id}')">Salvar alterações</button>
+    <b style="display:block;margin-top:14px">Juros, taxas e multas</b>
+    ${ex.map(x => `<div class="kv"><span>${esc(x.desc||'Acréscimo')} · ${dm(x.mes)}</span><span>${brl(x.valor)} <button class="x" onclick="delExtra('${c.id}','${x.id}')">✕</button></span></div>`).join('')}
+    <div class="row"><div><label>Descrição</label><input id="x_d" placeholder="Ex.: multa de atraso"></div><div><label>Valor (R$)</label><input id="x_v" inputmode="decimal" placeholder="0,00"></div></div>
+    <label>Cobrado na fatura de</label><input id="x_m" type="month" value="${mes}">
+    <button style="width:100%;margin-top:8px" onclick="addExtra('${c.id}')">Adicionar acréscimo</button>
+    <button style="width:100%;margin-top:14px;background:var(--bad)" onclick="apagar('cartoes','${c.id}')">Apagar esta compra</button>
+    <button class="l" style="width:100%;margin-top:4px" onclick="editar('${c.id}')">Fechar</button></div>`;
 }
 function toggleForm(v){
   const f = $('formCart'), abrir = v===undefined ? f.style.display==='none' : v;
@@ -186,11 +237,11 @@ function render(){
   if (!user) return;
   const [y,m] = mes.split('-'); $('mesTxt').textContent = MESES[+m-1]+' '+y;
   const L = arr(D.l).filter(x => (x.data||'').slice(0,7)===mes).sort((a,b)=>b.data.localeCompare(a.data));
-  const C = arr(D.c).map(c => ({...c, n:parcelaN(c,mes), vp:c.total/c.parcelas})).filter(c => c.n);
+  const C = arr(D.c);
   const F = arr(D.f).sort((a,b)=>a.dia-b.dia);
   const ent = L.filter(x=>x.tipo==='entrada').reduce((s,x)=>s+x.valor,0);
   const sai = L.filter(x=>x.tipo==='saida').reduce((s,x)=>s+x.valor,0);
-  const car = C.reduce((s,c)=>s+c.vp,0);
+  const car = C.reduce((s,c)=>s+faturaCompra(c,mes),0);
   const fix = F.reduce((s,f)=>s+f.valor,0);
   const saldo = ent - sai - car - fix;
 
@@ -217,20 +268,28 @@ function render(){
   $('cl').innerHTML = nomes.map(n => `<option value="${esc(n)}">`).join('');
   $('listaCart').innerHTML = nomes.length ? nomes.map((nome, i) => {
     const compras = grupos[nome].sort((a,b) => b.primeira.localeCompare(a.primeira));
+    const ref = compras.find(c => c.vencimento && c.melhor);
     let fatura = 0, ativas = 0, restoTotal = 0;
     const linhas = compras.map(c => {
       const vp = c.total / c.parcelas, n = idx(mes) - idx(c.primeira) + 1;
       const pagas = n < 1 ? 0 : Math.min(n, c.parcelas);
-      const rest = Math.max(0, Math.round((c.total - vp * pagas) * 100) / 100);
-      if (n >= 1 && n <= c.parcelas) { fatura += vp; ativas++; }
+      const ex = extrasArr(c);
+      const exMes = ex.filter(x => x.mes === mes).reduce((s,x) => s + x.valor, 0);
+      const exFut = ex.filter(x => x.mes > mes).reduce((s,x) => s + x.valor, 0);
+      const rest = Math.round((Math.max(0, c.total - vp * pagas) + exFut) * 100) / 100;
+      const f = (n >= 1 && n <= c.parcelas ? vp : 0) + exMes;
+      if (f > 0) { fatura += f; ativas++; }
       restoTotal += rest;
-      const quit = pagas >= c.parcelas;
+      const quit = rest <= 0 && pagas >= c.parcelas;
       const info = n < 1 ? 'começa em ' + c.primeira.split('-').reverse().join('/') + ' · ' + c.parcelas + 'x de ' + brl(vp)
         : '<b>parcela ' + pagas + '/' + c.parcelas + '</b> · ' + brl(vp) + ' cada · total ' + brl(c.total);
-      return `<div class="it"><div>${esc(c.compra || 'Compra')}<small>${info}</small></div><div style="text-align:right"><b>${quit ? 'quitada ✓' : brl(rest)}</b><button class="x" onclick="apagar('cartoes','${c.id}')">✕</button><small>${quit ? '' : 'restam ' + (c.parcelas - pagas) + 'x'}</small></div></div>`;
+      const exTxt = ex.map(x => `<small>+ ${esc(x.desc || 'Acréscimo')}: ${brl(x.valor)} em ${x.mes.split('-').reverse().join('/')}</small>`).join('');
+      const painel = editando === c.id ? painelEdicao(c, ex) : '';
+      return `<div class="it" style="flex-wrap:wrap"><div>${esc(c.compra || 'Compra')}<small>${info}</small>${exTxt}</div><div style="text-align:right"><b>${quit ? 'quitada ✓' : brl(rest)}</b><button class="x" style="color:var(--ac)" onclick="editar('${c.id}')">✎</button><small>${quit ? '' : 'restam ' + (c.parcelas - pagas) + 'x'}</small></div>${painel}</div>`;
     }).join('');
     const aberto = !!abertos[nome];
-    return `<div class="card"><div class="it" style="border:0;padding:0;cursor:pointer" onclick="abrir(${i})"><div><b>${esc(nome)}</b><small>${ativas} compra(s) com parcela neste mês</small></div><div style="text-align:right"><b>${brl(fatura)}</b><small>fatura do mês ${aberto ? '▴' : '▾'}</small></div></div>${aberto ? '<div style="margin-top:10px">' + linhas + '<div class="kv" style="margin-top:6px"><span>Ainda falta pagar no cartão</span><b>' + brl(restoTotal) + '</b></div></div>' : ''}</div>`;
+    const dias = ref ? `vence dia ${ref.vencimento} · melhor compra dia ${ref.melhor}` : 'sem dias de vencimento (toque em ✎ para incluir)';
+    return `<div class="card"><div class="it" style="border:0;padding:0;cursor:pointer" onclick="abrir(${i})"><div><b>${esc(nome)}</b><small>${dias}</small><small>${ativas} compra(s) com cobrança neste mês</small></div><div style="text-align:right"><b>${brl(fatura)}</b><small>fatura do mês ${aberto ? '▴' : '▾'}</small></div></div>${aberto ? '<div style="margin-top:10px">' + linhas + '<div class="kv" style="margin-top:6px"><span>Ainda falta pagar no cartão</span><b>' + brl(restoTotal) + '</b></div></div>' : ''}</div>`;
   }).join('') : '<p class="vazio">Nenhuma compra no cartão.</p>';
   $('listaFixas').innerHTML = F.length ? F.map(f => { const p = !!(f.pagos && f.pagos[mes]); return `<div class="it"><div><label style="display:flex;gap:10px;align-items:center;margin:0;color:var(--ink);font-size:16px"><input type="checkbox" style="width:22px;height:22px" ${p?'checked':''} onchange="pagar('${f.id}',${p})">${esc(f.nome)}</label><small>vence dia ${f.dia} · ${p?'pago':'em aberto'}</small></div><div><b>${brl(f.valor)}</b><button class="x" onclick="apagar('fixas','${f.id}')">✕</button></div></div>`; }).join('') : '<p class="vazio">Nenhuma conta fixa cadastrada.</p>';
 }
